@@ -4,7 +4,11 @@ import { createTestDb, seedBaseData } from "~/test/setup";
 import * as schema from "~/db/schema";
 import { RefundStatus, UserRole } from "~/db/schema";
 import {
+  approveRefundRequest,
+  countOpenRefundRequests,
+  declineRefundRequest,
   getRefundEligibility,
+  listRefundRequests,
   raiseRefundRequest,
 } from "./refunds.server";
 import {
@@ -13,6 +17,7 @@ import {
   claimSeat,
   findEnrollment,
   SEAT_ON_HOLD_MESSAGE,
+  SEAT_VOIDED_MESSAGE,
 } from "./seats.server";
 
 vi.spyOn(console, "log").mockImplementation(() => {});
@@ -111,6 +116,53 @@ describe("Ana buys one Seat for herself", () => {
     expect(enrollment.seatId).toBe(seat.id);
   });
 
+  it("can be refunded: approval voids her Seat, ends her Enrollment and keeps her progress", () => {
+    const { purchase } = buySingleSeat(db, ana, courseId, PRICE, "US");
+    db.insert(schema.videoWatchEvents)
+      .values({ userId: ana, lessonId, eventType: "progress", positionSeconds: 300 })
+      .run();
+
+    const request = raise(purchase.id, ana);
+    expect(request.status).toBe(RefundStatus.Open);
+    expect(request.refundableAmount).toBe(PRICE);
+
+    const result = approveRefundRequest(db, request.id, rita, PRICE);
+
+    expect(result.ok).toBe(true);
+    expect(seatsOf(purchase.id).every((seat) => seat.voidedAt !== null)).toBe(true);
+    expect(findEnrollment(db, ana, courseId)).toBeUndefined();
+    expect(
+      db.select().from(schema.videoWatchEvents).where(eq(schema.videoWatchEvents.userId, ana)).all()
+    ).toHaveLength(1);
+  });
+
+  it("keeps her access while the request is Open, and after it is Declined", () => {
+    const { purchase } = buySingleSeat(db, ana, courseId, PRICE, "US");
+    const request = raise(purchase.id, ana);
+
+    expect(findEnrollment(db, ana, courseId)).toBeDefined();
+
+    declineRefundRequest(db, request.id, rita);
+
+    expect(findEnrollment(db, ana, courseId)).toBeDefined();
+    expect(seatsOf(purchase.id)[0].voidedAt).toBeNull();
+  });
+
+  it("can buy again after a Refund, and her earlier watching still counts", () => {
+    const first = buySingleSeat(db, ana, courseId, PRICE, "US");
+    approveRefundRequest(db, raise(first.purchase.id, ana).id, rita, PRICE);
+
+    // Watched under the refunded Purchase.
+    db.insert(schema.videoWatchEvents)
+      .values({ userId: ana, lessonId, eventType: "progress", positionSeconds: 2 * 60 * 60 })
+      .run();
+
+    const second = buySingleSeat(db, ana, courseId, PRICE, "US");
+    expect(findEnrollment(db, ana, courseId)?.seatId).toBe(second.seat.id);
+
+    const eligibility = getRefundEligibility(db, second.purchase.id);
+    expect(eligibility.eligible).toBe(false);
+  });
 });
 
 describe("Refundable Amount", () => {
@@ -126,6 +178,14 @@ describe("Refundable Amount", () => {
 });
 
 describe("Ben buys Seats for his team", () => {
+  it("voids every unclaimed Seat on approval, so the Seat Links stop working", () => {
+    const { purchase, seats } = buyTeam(5);
+    approveRefundRequest(db, raise(purchase.id, ben).id, rita, PRICE * 5);
+
+    const result = claimSeat(db, seats[0].code!, cara, "US");
+    expect(result).toEqual({ ok: false, error: SEAT_VOIDED_MESSAGE });
+  });
+
   it("cannot raise a request once someone else has claimed a Seat", () => {
     const { purchase, seats } = buyTeam(5);
     expect(claimSeat(db, seats[0].code!, cara, "US").ok).toBe(true);
@@ -134,17 +194,100 @@ describe("Ben buys Seats for his team", () => {
     expect(result.ok).toBe(false);
   });
 
-  it("freezes claiming while a request is Open", () => {
+  it("can be refunded when the only claimed Seat is his own, and loses that Enrollment", () => {
     const { purchase, seats } = buyTeam(5);
-    raise(purchase.id, ben);
+    expect(claimSeat(db, seats[0].code!, ben, "US").ok).toBe(true);
+
+    const result = approveRefundRequest(db, raise(purchase.id, ben).id, rita, PRICE * 5);
+
+    expect(result.ok).toBe(true);
+    expect(findEnrollment(db, ben, courseId)).toBeUndefined();
+  });
+
+  it("freezes claiming while a request is Open, and unfreezes it if Declined", () => {
+    const { purchase, seats } = buyTeam(5);
+    const request = raise(purchase.id, ben);
 
     expect(claimSeat(db, seats[0].code!, cara, "US")).toEqual({
       ok: false,
       error: SEAT_ON_HOLD_MESSAGE,
     });
 
+    declineRefundRequest(db, request.id, rita);
+
+    expect(claimSeat(db, seats[0].code!, cara, "US").ok).toBe(true);
   });
 
+  it("keeps the access Ben paid for separately when a different Purchase is refunded", () => {
+    // P1: one Seat for himself. P2: five Seats for the team.
+    const p1 = buySingleSeat(db, ben, courseId, PRICE, "US");
+    const p2 = buyTeam(5);
+
+    approveRefundRequest(db, raise(p2.purchase.id, ben).id, rita, PRICE * 5);
+
+    expect(findEnrollment(db, ben, courseId)?.seatId).toBe(p1.seat.id);
+    expect(seatsOf(p1.purchase.id)[0].voidedAt).toBeNull();
+  });
+});
+
+describe("resolving a Refund Request", () => {
+  let requestId: number;
+
+  beforeEach(() => {
+    const { purchase } = buySingleSeat(db, ana, courseId, PRICE, "US");
+    requestId = raise(purchase.id, ana).id;
+  });
+
+  it("lets the Reviewer approve less than the Refundable Amount", () => {
+    const result = approveRefundRequest(db, requestId, rita, 4000);
+    expect(result.ok && result.refundRequest.amountRefunded).toBe(4000);
+  });
+
+  it("refuses zero and anything over the Refundable Amount", () => {
+    expect(approveRefundRequest(db, requestId, rita, 0).ok).toBe(false);
+    expect(approveRefundRequest(db, requestId, rita, PRICE + 1).ok).toBe(false);
+    expect(findEnrollment(db, ana, courseId)).toBeDefined();
+  });
+
+  it("records who resolved it and when", () => {
+    const result = declineRefundRequest(db, requestId, rita, new Date("2026-11-13T10:00:00Z"));
+    expect(result.ok && result.refundRequest).toMatchObject({
+      status: RefundStatus.Declined,
+      resolvedByUserId: rita,
+      resolvedAt: "2026-11-13T10:00:00.000Z",
+      amountRefunded: null,
+    });
+  });
+
+  it("lets only the first Reviewer resolve it", () => {
+    expect(approveRefundRequest(db, requestId, rita, PRICE).ok).toBe(true);
+    expect(declineRefundRequest(db, requestId, rita)).toMatchObject({ ok: false, status: 409 });
+    expect(approveRefundRequest(db, requestId, rita, PRICE)).toMatchObject({ ok: false, status: 409 });
+  });
+
+  it("lists Open requests with progress, and moves them to Resolved", () => {
+    db.insert(schema.videoWatchEvents)
+      .values({ userId: ana, lessonId, eventType: "progress", positionSeconds: 600 })
+      .run();
+
+    const [open] = listRefundRequests(db, "open");
+    expect(open).toMatchObject({
+      buyerId: ana,
+      seatCount: 1,
+      progress: { secondsWatched: 600, lessonsCompleted: 0, lessonCount: 2 },
+      previousRefunds: 0,
+    });
+    expect(countOpenRefundRequests(db)).toBe(1);
+
+    approveRefundRequest(db, requestId, rita, PRICE);
+
+    expect(listRefundRequests(db, "open")).toHaveLength(0);
+    expect(listRefundRequests(db, "resolved")[0]).toMatchObject({
+      status: RefundStatus.Approved,
+      reviewerName: "Rita",
+      amountRefunded: PRICE,
+    });
+  });
 });
 
 describe("raising a Refund Request", () => {
@@ -156,6 +299,13 @@ describe("raising a Refund Request", () => {
       ok: false,
       status: 409,
     });
+  });
+
+  it("allows a new request after one is Declined", () => {
+    const { purchase } = buySingleSeat(db, ana, courseId, PRICE, "US");
+    declineRefundRequest(db, raise(purchase.id, ana).id, rita);
+
+    expect(raiseRefundRequest(db, purchase.id, ana, "Asking again please.").ok).toBe(true);
   });
 
   it("refuses someone else's Purchase", () => {

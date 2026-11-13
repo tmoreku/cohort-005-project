@@ -42,6 +42,7 @@ export default [
     route("admin/users", "routes/admin.users.tsx"),
     route("admin/courses", "routes/admin.courses.tsx"),
     route("admin/categories", "routes/admin.categories.tsx"),
+    route("admin/refund-requests", "routes/admin.refund-requests.tsx"),
     route(
       "purchases/:purchaseId/refund",
       "routes/purchases.$purchaseId.refund.ts"

@@ -9,6 +9,7 @@ import {
   LayoutDashboard,
   GraduationCap,
   MessageSquare,
+  ReceiptText,
   Shield,
   Tag,
   Users,
@@ -40,6 +41,8 @@ interface SidebarProps {
   currentUser: CurrentUser | null;
   recentCourses?: RecentCourse[];
   isTeamAdmin?: boolean;
+  /** Open Refund Requests, shown to admins next to "Refund Requests". */
+  openRefundRequestCount?: number;
 }
 
 interface NavItem {
@@ -98,6 +101,12 @@ const navItems: NavItem[] = [
     icon: <Tag className="size-4" />,
     roles: [UserRole.Admin],
   },
+  {
+    label: "Refund Requests",
+    to: "/admin/refund-requests",
+    icon: <ReceiptText className="size-4" />,
+    roles: [UserRole.Admin],
+  },
 ];
 
 function isVisible(item: NavItem, role: UserRole | null): boolean {
@@ -110,6 +119,7 @@ export function Sidebar({
   currentUser,
   recentCourses = [],
   isTeamAdmin = false,
+  openRefundRequestCount = 0,
 }: SidebarProps) {
   const currentUserRole = currentUser?.role ?? null;
   const [isDark, setIsDark] = useState(false);
@@ -153,6 +163,15 @@ export function Sidebar({
             >
               {item.icon}
               {item.label}
+              {item.to === "/admin/refund-requests" &&
+                openRefundRequestCount > 0 && (
+                  <span
+                    className="ml-auto rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
+                    aria-label={`${openRefundRequestCount} open`}
+                  >
+                    {openRefundRequestCount}
+                  </span>
+                )}
             </NavLink>
           ))}
         {isTeamAdmin && (

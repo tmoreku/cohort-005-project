@@ -441,7 +441,7 @@ function asDayString(when: Date) {
 }
 
 /**
- * What the learner is offered if they want their money back, or null if this
+ * What the buyer is offered if they want their money back, or null if this
  * purchase cannot be cancelled.
  */
 function getCancellationOffer(

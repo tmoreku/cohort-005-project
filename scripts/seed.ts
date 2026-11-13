@@ -12,6 +12,7 @@ import {
   LessonProgressStatus,
   QuestionType,
   TeamMemberRole,
+  RefundStatus,
 } from "../app/db/schema";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -73,12 +74,13 @@ async function seed() {
     DROP TABLE IF EXISTS quiz_questions;
     DROP TABLE IF EXISTS quizzes;
     DROP TABLE IF EXISTS lesson_progress;
+    DROP TABLE IF EXISTS enrollments;
+    DROP TABLE IF EXISTS seats;
     DROP TABLE IF EXISTS coupons;
     DROP TABLE IF EXISTS team_members;
     DROP TABLE IF EXISTS teams;
     DROP TABLE IF EXISTS refunds;
     DROP TABLE IF EXISTS purchases;
-    DROP TABLE IF EXISTS enrollments;
     DROP TABLE IF EXISTS lessons;
     DROP TABLE IF EXISTS modules;
     DROP TABLE IF EXISTS courses;
@@ -2278,8 +2280,9 @@ This course is still in draft while the cluster examples are rewritten against t
 
   console.log(`Created ${countRows(schema.purchases)} individual purchases.`);
 
-  // ─── Teams, Team Members, and Coupons ───
-  // Bossy McBossface bought 5 team seats for course 2; Olivia and Liam redeemed coupons
+  // ─── Teams, Team Members, and Seats ───
+  // Bossy McBossface bought 5 team seats for course 2; Olivia and Liam claimed
+  // one each through their Seat Links
 
   const [team1] = db
     .insert(schema.teams)
@@ -2309,8 +2312,8 @@ This course is still in draft while the cluster examples are rewritten against t
     .returning()
     .all();
 
-  // Generate 5 coupons for the team purchase
-  const couponCodes = [
+  // Five Seats for the team purchase, each with its own Seat Link
+  const seatCodes = [
     "TEAM-NODEJS-A1B2C3",
     "TEAM-NODEJS-D4E5F6",
     "TEAM-NODEJS-G7H8I9",
@@ -2318,10 +2321,10 @@ This course is still in draft while the cluster examples are rewritten against t
     "TEAM-NODEJS-M3N4O5",
   ];
 
-  const seededCoupons = db
-    .insert(schema.coupons)
+  const seededSeats = db
+    .insert(schema.seats)
     .values(
-      couponCodes.map((code) => ({
+      seatCodes.map((code) => ({
         teamId: team1.id,
         courseId: course2.id,
         code,
@@ -2332,28 +2335,29 @@ This course is still in draft while the cluster examples are rewritten against t
     .returning()
     .all();
 
-  // Redeem 2 of the 5 coupons. Redeemers are named by email, not by position in
-  // the students array — position would silently re-point these redemptions at
+  // Claim 2 of the 5 Seats. Claimers are named by email, not by position in
+  // the students array — position would silently re-point these claims at
   // different people the moment a student is inserted rather than appended.
-  // Both already have an enrolment for course 2 from the enrolments section.
-  db.update(schema.coupons)
+  // Both already have an enrolment for course 2 from the enrolments section;
+  // it is linked to its Seat at the end of the seed.
+  db.update(schema.seats)
     .set({
-      redeemedByUserId: studentByEmail("olivia.martinez@student.dev").id,
-      redeemedAt: daysAgo(30),
+      claimedByUserId: studentByEmail("olivia.martinez@student.dev").id,
+      claimedAt: daysAgo(30),
     })
-    .where(eq(schema.coupons.id, seededCoupons[0].id))
+    .where(eq(schema.seats.id, seededSeats[0].id))
     .run();
 
-  db.update(schema.coupons)
+  db.update(schema.seats)
     .set({
-      redeemedByUserId: studentByEmail("liam@example.com").id,
-      redeemedAt: daysAgo(25),
+      claimedByUserId: studentByEmail("liam@example.com").id,
+      claimedAt: daysAgo(25),
     })
-    .where(eq(schema.coupons.id, seededCoupons[1].id))
+    .where(eq(schema.seats.id, seededSeats[1].id))
     .run();
 
   console.log(
-    `Created 1 team with Bossy McBossface as admin, 1 team purchase, and ${seededCoupons.length} coupons (${countRows(schema.coupons, isNotNull(schema.coupons.redeemedByUserId))} redeemed, ${countRows(schema.coupons, isNull(schema.coupons.redeemedByUserId))} available).`
+    `Created 1 team with Bossy McBossface as admin, 1 team purchase, and ${seededSeats.length} seats (${countRows(schema.seats, isNotNull(schema.seats.claimedByUserId))} claimed, ${countRows(schema.seats, isNull(schema.seats.claimedByUserId))} available).`
   );
 
   // ─── Generated history ───
@@ -2648,8 +2652,8 @@ This course is still in draft while the cluster examples are rewritten against t
       .returning()
       .all();
 
-    const teamCoupons = db
-      .insert(schema.coupons)
+    const teamSeats = db
+      .insert(schema.seats)
       .values(
         Array.from({ length: seats }, (_, i) => ({
           teamId: team.id,
@@ -2662,17 +2666,17 @@ This course is still in draft while the cluster examples are rewritten against t
       .returning()
       .all();
 
-    // Redeemers named by email, for the reason given at the first team above.
+    // Claimers named by email, for the reason given at the first team above.
     redeemerEmails.forEach((email, i) => {
       const redeemer = studentByEmail(email);
       const redeemedDaysAgo = Math.max(0, purchasedDaysAgo - (i + 1) * 2);
 
-      db.update(schema.coupons)
+      db.update(schema.seats)
         .set({
-          redeemedByUserId: redeemer.id,
-          redeemedAt: daysAgo(redeemedDaysAgo),
+          claimedByUserId: redeemer.id,
+          claimedAt: daysAgo(redeemedDaysAgo),
         })
-        .where(eq(schema.coupons.id, teamCoupons[i].id))
+        .where(eq(schema.seats.id, teamSeats[i].id))
         .run();
 
       db.insert(schema.teamMembers)
@@ -2688,12 +2692,13 @@ This course is still in draft while the cluster examples are rewritten against t
         .values({
           userId: redeemer.id,
           courseId: course.id,
+          seatId: teamSeats[i].id,
           enrolledAt: daysAgo(redeemedDaysAgo),
         })
         .run();
     });
 
-    return { team, purchase, coupons: teamCoupons };
+    return { team, purchase, seats: teamSeats };
   }
 
   // Eight seats on TypeScript, six redeemed.
@@ -2714,7 +2719,7 @@ This course is still in draft while the cluster examples are rewritten against t
   );
 
   // Four seats on Design Systems, bought during launch week, none redeemed yet.
-  createTeamPurchase(
+  const novakTeam = createTeamPurchase(
     "marta.novak@student.dev",
     course3,
     4,
@@ -2725,7 +2730,7 @@ This course is still in draft while the cluster examples are rewritten against t
 
   // ─── Liam's Purchase ───
   // One student part-way through a recent purchase, with no request raised, so
-  // the course page offers "Cancel my purchase". The dates count back from
+  // /settings offers "Request a refund" on it. The dates count back from
   // today, so the fourteen-day refund window is still open whenever you seed.
 
   const liam = studentByEmail("liam@example.com");
@@ -2771,6 +2776,85 @@ This course is still in draft while the cluster examples are rewritten against t
       updatedAt: daysAgo(6),
     })
     .run();
+
+  // ─── Seats for single-seat purchases ───
+  // Every Purchase has Seats. Each Purchase above that minted no team Seats
+  // bought one Seat, claimed by its Buyer when they paid; their Enrollment in
+  // the course is held through it. Team Seats claimed earlier in the seed are
+  // linked to their Enrollments here too.
+
+  const singleSeatPurchases = db
+    .select()
+    .from(schema.purchases)
+    .where(
+      sql`not exists (select 1 from ${schema.seats} where ${schema.seats.purchaseId} = ${schema.purchases.id})`
+    )
+    .all();
+
+  for (const purchase of singleSeatPurchases) {
+    db.insert(schema.seats)
+      .values({
+        purchaseId: purchase.id,
+        courseId: purchase.courseId,
+        claimedByUserId: purchase.userId,
+        claimedAt: purchase.createdAt,
+        createdAt: purchase.createdAt,
+      })
+      .run();
+  }
+
+  sqlite.exec(`
+    UPDATE enrollments SET seat_id = (
+      SELECT s.id FROM seats s
+      WHERE s.claimed_by_user_id = enrollments.user_id
+        AND s.course_id = enrollments.course_id
+      ORDER BY s.claimed_at DESC LIMIT 1
+    ) WHERE seat_id IS NULL;
+  `);
+
+  console.log(
+    `Created ${singleSeatPurchases.length} single seats; ${countRows(schema.enrollments, isNull(schema.enrollments.seatId))} enrollments have no seat behind them.`
+  );
+
+  // ─── Refund Requests ───
+  // Two Open requests, so the Reviewer screen has something to decide:
+  // - Sophia asked for her money back on TypeScript five days after buying it.
+  // - Marta asked to refund all four Design Systems seats before sharing any of
+  //   them, so those Seat Links are on hold.
+
+  const sophia = studentByEmail("sophia.davis@student.dev");
+  const sophiasPurchase = db
+    .select()
+    .from(schema.purchases)
+    .where(
+      sql`${schema.purchases.userId} = ${sophia.id} and ${schema.purchases.courseId} = ${course1.id}`
+    )
+    .get()!;
+
+  db.insert(schema.refunds)
+    .values([
+      {
+        purchaseId: sophiasPurchase.id,
+        status: RefundStatus.Open,
+        reason:
+          "I already know most of this from work — I was hoping for something more advanced.",
+        refundableAmount: sophiasPurchase.amountPaid,
+        requestedAt: daysAgo(10),
+      },
+      {
+        purchaseId: novakTeam.purchase.id,
+        status: RefundStatus.Open,
+        reason:
+          "Our team got moved onto a different project before we could start, so nobody will use these seats.",
+        refundableAmount: novakTeam.purchase.amountPaid,
+        requestedAt: daysAgo(2),
+      },
+    ])
+    .run();
+
+  console.log(
+    `Created ${countRows(schema.refunds, eq(schema.refunds.status, RefundStatus.Open))} open refund requests.`
+  );
 
   // ─── Flush watch events ───
   // Batched: the heartbeat makes these by far the largest table, and one
@@ -2824,7 +2908,7 @@ This course is still in draft while the cluster examples are rewritten against t
     `  Purchases: ${countRows(schema.purchases)} (${countRows(schema.purchases, gte(schema.purchases.createdAt, sevenDaysAgo))} in the last 7 days), spanning ${historyDays} days`
   );
   console.log(
-    `  Teams: ${countRows(schema.teams)}, coupons: ${countRows(schema.coupons)} (${countRows(schema.coupons, isNotNull(schema.coupons.redeemedByUserId))} redeemed)`
+    `  Teams: ${countRows(schema.teams)}, seats: ${countRows(schema.seats)} (${countRows(schema.seats, isNotNull(schema.seats.teamId))} team seats, ${countRows(schema.seats, isNotNull(schema.seats.claimedByUserId))} claimed)`
   );
 }
 

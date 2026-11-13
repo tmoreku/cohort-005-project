@@ -32,7 +32,7 @@ export enum QuestionType {
 }
 
 export enum RefundStatus {
-  Requested = "requested",
+  Open = "open",
   Approved = "approved",
   Declined = "declined",
 }
@@ -132,6 +132,9 @@ export const enrollments = sqliteTable(
       .notNull()
       .$defaultFn(() => new Date().toISOString()),
     completedAt: text("completed_at"),
+    // The Seat this Enrollment is held through. Null only for Enrollments that
+    // no Purchase stands behind (seed data, ones created by hand).
+    seatId: integer("seat_id").references((): AnySQLiteColumn => seats.id),
   },
   (table) => [index("enrollments_course_idx").on(table.courseId)]
 );
@@ -239,9 +242,12 @@ export const refunds = sqliteTable(
     status: text("status")
       .notNull()
       .$type<RefundStatus>()
-      .default(RefundStatus.Requested),
-    // The buyer's own words, in the box on the course page.
+      .default(RefundStatus.Open),
+    // The buyer's own words, in the box on the settings page.
     reason: text("reason").notNull(),
+    // The Refundable Amount, fixed when the request is raised: the figure the
+    // Buyer was told, and the most a Reviewer may approve.
+    refundableAmount: integer("refundable_amount").notNull().default(0),
     // Null until someone approves — a declined request refunds nothing.
     amountRefunded: integer("amount_refunded"),
     requestedAt: text("requested_at")
@@ -274,24 +280,34 @@ export const teamMembers = sqliteTable("team_members", {
     .$defaultFn(() => new Date().toISOString()),
 });
 
-export const coupons = sqliteTable("coupons", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  teamId: integer("team_id")
-    .notNull()
-    .references(() => teams.id),
-  courseId: integer("course_id")
-    .notNull()
-    .references(() => courses.id),
-  code: text("code").notNull().unique(),
-  purchaseId: integer("purchase_id")
-    .notNull()
-    .references(() => purchases.id),
-  redeemedByUserId: integer("redeemed_by_user_id").references(() => users.id),
-  redeemedAt: text("redeemed_at"),
-  createdAt: text("created_at")
-    .notNull()
-    .$defaultFn(() => new Date().toISOString()),
-});
+// One person's place on a course, belonging to the Purchase that paid for it.
+// A Purchase of one Seat has a single Seat, claimed by its Buyer when they pay,
+// with no Team and no link. Seats on a team Purchase are shared through their
+// Seat Link (`code`).
+export const seats = sqliteTable(
+  "seats",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    purchaseId: integer("purchase_id")
+      .notNull()
+      .references(() => purchases.id),
+    courseId: integer("course_id")
+      .notNull()
+      .references(() => courses.id),
+    teamId: integer("team_id").references(() => teams.id),
+    code: text("code").unique(),
+    claimedByUserId: integer("claimed_by_user_id").references(() => users.id),
+    claimedAt: text("claimed_at"),
+    voidedAt: text("voided_at"),
+    createdAt: text("created_at")
+      .notNull()
+      .$defaultFn(() => new Date().toISOString()),
+  },
+  (table) => [
+    index("seats_purchase_idx").on(table.purchaseId),
+    index("seats_team_idx").on(table.teamId),
+  ]
+);
 
 export const courseRatings = sqliteTable(
   "course_ratings",

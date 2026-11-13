@@ -56,7 +56,7 @@ Money returned to the Buyer once their Refund Request has been approved, which m
 _Avoid_: Reversal
 
 **Refundable Amount**:
-The most a Refund Request can return: what the Buyer paid if they bought at a purchasing-power price, otherwise the course's list price. The Reviewer may approve less, never more.
+The most a Refund Request can return: what the Buyer paid if they bought at a purchasing-power price, otherwise the list price of the Seats on the Purchase. The Reviewer may approve less, never more.
 
 **Open**:
 The state of a Refund Request that has been raised but not yet decided.

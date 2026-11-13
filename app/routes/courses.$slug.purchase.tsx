@@ -12,10 +12,8 @@ import {
   modules,
   lessons,
   enrollments,
-  purchases,
   teams,
   teamMembers,
-  coupons,
   CourseStatus,
   TeamMemberRole,
 } from "~/db/schema";
@@ -38,6 +36,7 @@ import { formatDuration, formatPrice } from "~/lib/utils";
 import { resolveCountry } from "~/lib/country.server";
 import { calculatePppPrice, getCountryTierInfo, COUNTRIES } from "~/lib/ppp";
 import { parseFormData, parseParams } from "~/lib/validation";
+import { buySingleSeat, buyTeamSeats } from "~/lib/seats.server";
 
 function getCourseBySlug(slug: string) {
   return db.select().from(courses).where(eq(courses.slug, slug)).get();
@@ -142,54 +141,6 @@ function getEnrollmentCountForCourse(courseId: number) {
   return result?.count ?? 0;
 }
 
-function enrollUser(
-  userId: number,
-  courseId: number,
-  sendEmail: boolean,
-  skipValidation: boolean
-) {
-  if (!skipValidation) {
-    const existing = findEnrollment(userId, courseId);
-    if (existing) {
-      throw new Error("User is already enrolled in this course");
-    }
-
-    const course = db
-      .select()
-      .from(courses)
-      .where(eq(courses.id, courseId))
-      .get();
-    if (!course) {
-      throw new Error("Course not found");
-    }
-  }
-
-  const enrollment = db
-    .insert(enrollments)
-    .values({ userId, courseId })
-    .returning()
-    .get();
-
-  if (sendEmail) {
-    // Would send welcome email here
-  }
-
-  return enrollment;
-}
-
-function createPurchase(
-  userId: number,
-  courseId: number,
-  amountPaid: number,
-  country: string | null
-) {
-  return db
-    .insert(purchases)
-    .values({ userId, courseId, amountPaid, country })
-    .returning()
-    .get();
-}
-
 function getTeamForAdmin(userId: number) {
   const membership = db
     .select()
@@ -217,42 +168,6 @@ function getOrCreateTeamForUser(userId: number) {
     .returning()
     .get();
   return team;
-}
-
-function generateCoupons(
-  teamId: number,
-  courseId: number,
-  purchaseId: number,
-  quantity: number
-) {
-  const created: (typeof coupons.$inferSelect)[] = [];
-  for (let i = 0; i < quantity; i++) {
-    const coupon = db
-      .insert(coupons)
-      .values({
-        teamId,
-        courseId,
-        code: crypto.randomBytes(12).toString("base64url"),
-        purchaseId,
-      })
-      .returning()
-      .get();
-    created.push(coupon);
-  }
-  return created;
-}
-
-function createTeamPurchase(
-  userId: number,
-  courseId: number,
-  amountPaid: number,
-  country: string | null,
-  quantity: number
-) {
-  const purchase = createPurchase(userId, courseId, amountPaid, country);
-  const team = getOrCreateTeamForUser(userId);
-  const teamCoupons = generateCoupons(team.id, courseId, purchase.id, quantity);
-  return { purchase, team, coupons: teamCoupons };
 }
 
 const purchaseParamsSchema = z.object({
@@ -367,15 +282,24 @@ export async function action({ params, request }: Route.ActionArgs) {
     if (isUserEnrolled(currentUserId, course.id)) {
       throw redirect(`/courses/${slug}`);
     }
-    createPurchase(currentUserId, course.id, pppPrice, country);
-    enrollUser(currentUserId, course.id, false, false);
+    buySingleSeat(db, currentUserId, course.id, pppPrice, country);
     throw redirect(`/courses/${slug}/welcome`);
   }
 
   // Team purchase — user does NOT get enrolled themselves
   const { quantity } = parsed.data;
   const totalPrice = pppPrice * quantity;
-  createTeamPurchase(currentUserId, course.id, totalPrice, country, quantity);
+  const team = getOrCreateTeamForUser(currentUserId);
+  buyTeamSeats(
+    db,
+    currentUserId,
+    team.id,
+    course.id,
+    totalPrice,
+    country,
+    quantity,
+    () => crypto.randomBytes(12).toString("base64url")
+  );
   throw redirect(`/team`);
 }
 

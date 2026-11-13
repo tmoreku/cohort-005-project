@@ -1,4 +1,4 @@
-import { useRef, useEffect } from "react";
+import { useRef, useEffect, useState } from "react";
 import { useFetcher } from "react-router";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -17,12 +17,14 @@ import {
   courses,
   purchases,
   refunds,
+  seats,
 } from "~/db/schema";
 import { AlertTriangle } from "lucide-react";
 import { data, isRouteErrorResponse, Link } from "react-router";
 import { db } from "~/db";
-import { and, eq } from "drizzle-orm";
+import { count, desc, eq } from "drizzle-orm";
 import { formatPrice } from "~/lib/utils";
+import { getRefundEligibility } from "~/lib/refunds.server";
 
 const settingsSchema = z.object({
   name: z.string().trim().min(1, "Name cannot be empty."),
@@ -55,25 +57,59 @@ export async function loader({ request }: Route.LoaderArgs) {
     throw data("User not found.", { status: 404 });
   }
 
-  const openRefundRequests = db
+  // Every Purchase this person made, newest first, with its latest Refund
+  // Request. A Refund Request is always raised on one named Purchase.
+  const myPurchases = db
     .select({
-      id: refunds.id,
+      id: purchases.id,
       courseTitle: courses.title,
       courseSlug: courses.slug,
       amountPaid: purchases.amountPaid,
-      reason: refunds.reason,
-      requestedAt: refunds.requestedAt,
+      purchasedAt: purchases.createdAt,
     })
-    .from(refunds)
-    .innerJoin(purchases, eq(refunds.purchaseId, purchases.id))
+    .from(purchases)
     .innerJoin(courses, eq(purchases.courseId, courses.id))
-    .where(
-      and(
-        eq(purchases.userId, currentUserId),
-        eq(refunds.status, RefundStatus.Requested)
-      )
-    )
-    .all();
+    .where(eq(purchases.userId, currentUserId))
+    .orderBy(desc(purchases.createdAt))
+    .all()
+    .map((purchase) => {
+      const seatCount =
+        db
+          .select({ count: count() })
+          .from(seats)
+          .where(eq(seats.purchaseId, purchase.id))
+          .get()?.count ?? 0;
+
+      const latestRequest =
+        db
+          .select({
+            id: refunds.id,
+            status: refunds.status,
+            reason: refunds.reason,
+            refundableAmount: refunds.refundableAmount,
+            amountRefunded: refunds.amountRefunded,
+            requestedAt: refunds.requestedAt,
+            resolvedAt: refunds.resolvedAt,
+          })
+          .from(refunds)
+          .where(eq(refunds.purchaseId, purchase.id))
+          .orderBy(desc(refunds.requestedAt), desc(refunds.id))
+          .get() ?? null;
+
+      const eligibility = getRefundEligibility(db, purchase.id);
+
+      return {
+        ...purchase,
+        seatCount,
+        latestRequest,
+        refundOffer: eligibility.eligible
+          ? {
+              amount: eligibility.refundableAmount,
+              lastDayInWindow: eligibility.lastDayInWindow,
+            }
+          : null,
+      };
+    });
 
   return {
     user: {
@@ -83,7 +119,7 @@ export async function loader({ request }: Route.LoaderArgs) {
       bio: currentUser.bio,
       role: currentUser.role,
     },
-    openRefundRequests,
+    purchases: myPurchases,
   };
 }
 
@@ -122,7 +158,7 @@ export async function action({ request }: Route.ActionArgs) {
 }
 
 export default function Settings({ loaderData }: Route.ComponentProps) {
-  const { user, openRefundRequests } = loaderData;
+  const { user, purchases } = loaderData;
   const fetcher = useFetcher();
   const nameInputRef = useRef<HTMLInputElement>(null);
 
@@ -209,40 +245,174 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
         </CardContent>
       </Card>
 
-      {openRefundRequests.length > 0 && (
-        <Card className="mt-8 max-w-md">
+      {purchases.length > 0 && (
+        <Card className="mt-8 max-w-2xl">
           <CardHeader>
-            <h2 className="text-lg font-semibold">Refund Requests</h2>
+            <h2 className="text-lg font-semibold">Purchases</h2>
             <p className="text-sm text-muted-foreground">
-              {openRefundRequests.length === 1
-                ? "One refund request is open."
-                : `${openRefundRequests.length} refund requests are open.`}
+              You can ask for your money back on a purchase from here.
             </p>
           </CardHeader>
           <CardContent className="space-y-4">
-            {openRefundRequests.map((refundRequest) => (
-              <div key={refundRequest.id} className="rounded-md border p-3">
-                <div className="flex items-start justify-between gap-3">
-                  <Link
-                    to={`/courses/${refundRequest.courseSlug}`}
-                    className="font-medium hover:underline"
-                  >
-                    {refundRequest.courseTitle}
-                  </Link>
-                  <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
-                    Open
-                  </span>
-                </div>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {formatPrice(refundRequest.amountPaid)} · raised{" "}
-                  {new Date(refundRequest.requestedAt).toLocaleDateString()}
-                </p>
-                <p className="mt-2 text-sm">{refundRequest.reason}</p>
-              </div>
+            {purchases.map((purchase) => (
+              <PurchaseRow key={purchase.id} purchase={purchase} />
             ))}
           </CardContent>
         </Card>
       )}
+    </div>
+  );
+}
+
+type PurchaseRowData = Route.ComponentProps["loaderData"]["purchases"][number];
+
+const REQUEST_BADGES: Record<RefundStatus, { label: string; className: string }> = {
+  [RefundStatus.Open]: {
+    label: "Refund requested",
+    className:
+      "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300",
+  },
+  [RefundStatus.Approved]: {
+    label: "Refund approved",
+    className:
+      "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400",
+  },
+  [RefundStatus.Declined]: {
+    label: "Refund declined",
+    className: "bg-muted text-muted-foreground",
+  },
+};
+
+function PurchaseRow({ purchase }: { purchase: PurchaseRowData }) {
+  const request = purchase.latestRequest;
+  const badge = request ? REQUEST_BADGES[request.status] : null;
+
+  return (
+    <div className="rounded-md border p-3">
+      <div className="flex items-start justify-between gap-3">
+        <Link
+          to={`/courses/${purchase.courseSlug}`}
+          className="font-medium hover:underline"
+        >
+          {purchase.courseTitle}
+        </Link>
+        {badge && (
+          <span
+            className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${badge.className}`}
+          >
+            {badge.label}
+          </span>
+        )}
+      </div>
+      <p className="mt-1 text-sm text-muted-foreground">
+        {formatPrice(purchase.amountPaid)}
+        {purchase.seatCount > 1 && ` · ${purchase.seatCount} seats`} · bought{" "}
+        {new Date(purchase.purchasedAt).toLocaleDateString()}
+      </p>
+
+      {request && (
+        <div className="mt-2 text-sm">
+          {request.status === RefundStatus.Approved &&
+            request.amountRefunded !== null && (
+              <p>
+                We are returning {formatPrice(request.amountRefunded)} to the
+                card you paid with.
+              </p>
+            )}
+          {request.status === RefundStatus.Open && (
+            <p className="text-muted-foreground">
+              Raised {new Date(request.requestedAt).toLocaleDateString()} — we
+              will email you when it has been reviewed.
+            </p>
+          )}
+          {request.status === RefundStatus.Declined && request.resolvedAt && (
+            <p className="text-muted-foreground">
+              Declined {new Date(request.resolvedAt).toLocaleDateString()}.
+            </p>
+          )}
+          <p className="mt-1 text-muted-foreground italic">
+            &ldquo;{request.reason}&rdquo;
+          </p>
+        </div>
+      )}
+
+      {purchase.refundOffer && (
+        <RequestRefund
+          purchaseId={purchase.id}
+          amount={purchase.refundOffer.amount}
+          lastDayInWindow={purchase.refundOffer.lastDayInWindow}
+        />
+      )}
+    </div>
+  );
+}
+
+function RequestRefund({
+  purchaseId,
+  amount,
+  lastDayInWindow,
+}: {
+  purchaseId: number;
+  amount: number;
+  lastDayInWindow: string;
+}) {
+  const fetcher = useFetcher<{ errors?: Record<string, string> }>();
+  const [isFormOpen, setIsFormOpen] = useState(false);
+  const isSubmitting = fetcher.state !== "idle";
+
+  useEffect(() => {
+    const firstError = Object.values(fetcher.data?.errors ?? {})[0];
+    if (fetcher.state === "idle" && firstError) {
+      toast.error(firstError);
+    }
+  }, [fetcher.state, fetcher.data]);
+
+  if (!isFormOpen) {
+    return (
+      <Button
+        variant="ghost"
+        size="sm"
+        className="mt-2 px-0 text-muted-foreground"
+        onClick={() => setIsFormOpen(true)}
+      >
+        Request a refund
+      </Button>
+    );
+  }
+
+  return (
+    <div className="mt-3 border-t pt-3">
+      <p className="mb-3 text-xs text-muted-foreground">
+        We will send up to {formatPrice(amount)} back to the card you paid
+        with, once someone has read your note. You can ask until{" "}
+        {new Date(`${lastDayInWindow}T00:00:00`).toLocaleDateString()}. You keep
+        your access while we review it.
+      </p>
+      <fetcher.Form
+        method="post"
+        action={`/purchases/${purchaseId}/refund`}
+        className="space-y-2"
+      >
+        <Textarea
+          name="reason"
+          rows={3}
+          required
+          placeholder="What went wrong?"
+        />
+        <div className="flex gap-2">
+          <Button type="submit" size="sm" disabled={isSubmitting}>
+            {isSubmitting ? "Sending..." : "Request a refund"}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setIsFormOpen(false)}
+          >
+            Keep it
+          </Button>
+        </div>
+      </fetcher.Form>
     </div>
   );
 }

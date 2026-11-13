@@ -27,15 +27,15 @@ _Avoid_: Order, Transaction
 
 **Refund Request**:
 A Buyer's ask, with a reason in their own words, to have the money for one Purchase returned. It is reviewed by hand and ends up approved or declined.
-_Avoid_: Reversal, Chargeback, Pending Chargeback, Refund (for the ask itself)
+_Avoid_: Reversal, Refund (for the ask itself)
 
 **Refund**:
 Money returned to the Buyer once their Refund Request has been approved, which may be less than they paid. A declined request produces no Refund.
-_Avoid_: Reversal, Chargeback
+_Avoid_: Reversal
 
-**Pending Review**:
+**Open**:
 The state of a Refund Request that has been raised but not yet decided.
-_Avoid_: Pending (on its own), Pending Chargeback, Open
+_Avoid_: Pending, Pending Review, Requested
 
 **Approved**:
 The outcome of a Refund Request where the Reviewer agrees to return the money.
@@ -45,17 +45,17 @@ The outcome of a Refund Request where the Reviewer refuses to return the money.
 _Avoid_: Rejected, Denied
 
 **Resolved**:
-A Refund Request that has been approved or declined, and so is no longer Pending Review. Resolution is final; asking again makes a new Refund Request.
+A Refund Request that has been approved or declined, and so is no longer Open. Resolution is final; asking again makes a new Refund Request.
 _Avoid_: Closed, Done, Completed
 
 ### Refund Request lifecycle
 
 ```
-Pending Review ──► Approved   (Resolved)
-               └─► Declined   (Resolved)
+Open ──► Approved   (Resolved)
+     └─► Declined   (Resolved)
 ```
 
-A Refund Request starts Pending Review and is resolved exactly once, by a Reviewer. It cannot be withdrawn or reopened. An Approved request always has exactly one Refund of more than zero; a zero outcome is Declined.
+A Refund Request starts Open and is resolved exactly once, by a Reviewer. It cannot be withdrawn or reopened. An Approved request always has exactly one Refund of more than zero; a zero outcome is Declined.
 
 ### Refund lifecycle
 
